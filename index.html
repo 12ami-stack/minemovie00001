@@ -1,0 +1,255 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <title>3D RPG Town - Car Ride</title>
+    <style>
+        body { margin: 0; overflow: hidden; background: #000; }
+        #info { position: absolute; top: 10px; left: 10px; color: white; font-family: sans-serif; background: rgba(0,0,0,0.5); padding: 10px; border-radius: 5px; line-height: 1.5; }
+    </style>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+</head>
+<body>
+    <div id="info">
+        [W][A][S][D] または [矢印] : 移動<br>
+        [Space] : 車に乗る / 降りる（時速40km）<br>
+        [Enter] : カメラ横回転<br>
+        [1] : カメラ縦回転（完全360度ループ）<br>
+        [2] : カメラ縦回転（逆方向）
+    </div>
+    <script>
+        // シーン、カメラ、レンダラー
+        const scene = new THREE.Scene();
+        scene.background = new THREE.Color(0x87ceeb);
+        const camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 1000);
+        
+        const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: "high-performance" });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+        document.body.appendChild(renderer.domElement);
+
+        // ライト
+        const light = new THREE.DirectionalLight(0xffffff, 1);
+        light.position.set(10, 20, 10);
+        scene.add(light);
+        scene.add(new THREE.AmbientLight(0x606060));
+
+        // 地面
+        const floorGeo = new THREE.PlaneGeometry(50, 50);
+        const floorMat = new THREE.MeshStandardMaterial({ color: 0x55aa55 });
+        const floor = new THREE.Mesh(floorGeo, floorMat);
+        floor.rotation.x = -Math.PI / 2;
+        scene.add(floor);
+
+        // 建物データ保存用配列
+        const buildings = [];
+        const buildingMat = new THREE.MeshStandardMaterial({ color: 0xaa5533 });
+
+        for(let i = -20; i <= 20; i += 6) {
+            for(let j = -20; j <= 20; j += 6) {
+                if(Math.abs(i) < 4 && Math.abs(j) < 4) continue;
+                const h = (2 + Math.floor(Math.random() * 5)) * 3;
+                const bGeo = new THREE.BoxGeometry(4, h, 4);
+                const building = new THREE.Mesh(bGeo, buildingMat);
+                building.position.set(i, h / 2, j);
+                scene.add(building);
+                building.userData.box = new THREE.Box3().setFromObject(building);
+                buildings.push(building);
+            }
+        }
+
+        // プレイヤー（人間）
+        const playerHeight = 2;
+        const playerGeo = new THREE.BoxGeometry(1, playerHeight, 1);
+        const playerMat = new THREE.MeshStandardMaterial({ color: 0xff0000 });
+        const player = new THREE.Mesh(playerGeo, playerMat);
+        player.position.set(0, playerHeight / 2, 0);
+        scene.add(player);
+
+        // 車のオブジェクト作成
+        const carGroup = new THREE.Group();
+        const carBodyGeo = new THREE.BoxGeometry(1.8, 1, 3.5);
+        const carMat = new THREE.MeshStandardMaterial({ color: 0x0000ff });
+        const carBody = new THREE.Mesh(carBodyGeo, carMat);
+        carBody.position.y = 0.6;
+        carGroup.add(carBody);
+        carGroup.visible = false; // 最初は非表示（乗っていない状態）
+        scene.add(carGroup);
+
+        // キー入力管理
+        const keys = {};
+        window.addEventListener('keydown', (e) => {
+            const key = e.key.toLowerCase();
+            // スペースキーが押された瞬間（押しっぱなしによる誤作動防止）に乗り降りを切り替え
+            if (key === ' ' && !keys[' ']) {
+                toggleVehicle();
+            }
+            keys[key] = true;
+        });
+        window.addEventListener('keyup', (e) => keys[e.key.toLowerCase()] = false);
+
+        // 乗り物状態の変数
+        let isDriving = false;
+        
+        function toggleVehicle() {
+            isDriving = !isDriving;
+            if (isDriving) {
+                // 車に乗る：位置をプレイヤーに合わせ、プレイヤーを非表示にして車を表示
+                carGroup.position.copy(player.position);
+                carGroup.position.y = 0;
+                carGroup.visible = true;
+                player.visible = false;
+            } else {
+                // 車から降りる：車の位置にプレイヤーを戻し、車を非表示にしてプレイヤーを表示
+                player.position.copy(carGroup.position);
+                player.position.y = playerHeight / 2;
+                carGroup.visible = false;
+                player.visible = true;
+            }
+        }
+
+        // カメラ制御用の変数
+        let cameraYaw = 0;         
+        let cameraPitch = 0.6;     
+        const cameraRadius = 15;   
+
+        const playerBox = new THREE.Box3();
+        const carBox = new THREE.Box3();
+
+        function checkHorizontalCollision(box) {
+            const testBox = box.clone();
+            testBox.min.y += 0.1;
+            testBox.max.y -= 0.1;
+            
+            for (let i = 0; i < buildings.length; i++) {
+                if (testBox.intersectsBox(buildings[i].userData.box)) return true;
+            }
+            return false;
+        }
+
+        // アニメーションループ
+        function animate() {
+            requestAnimationFrame(animate);
+
+            // --- カメラの回転処理 ---
+            if (keys['enter']) {
+                cameraYaw -= 0.03; 
+            }
+            if (keys['1']) {
+                cameraPitch += 0.03;
+            }
+            if (keys['2']) {
+                cameraPitch -= 0.03;
+            }
+
+            // --- 移動速度の計算（時速40kmは、通常の人間スピードの約4倍程度に設定） ---
+            const normalSpeed = 0.15;
+            // 時速40kmのスピード調整（フレームあたりの移動量換算）
+            const carSpeed = normalSpeed * 4.0; 
+            const currentSpeed = isDriving ? carSpeed : normalSpeed;
+
+            let dx = 0;
+            let dz = 0;
+
+            if (keys['arrowup'] || keys['w']) {
+                dx -= Math.sin(cameraYaw) * currentSpeed;
+                dz -= Math.cos(cameraYaw) * currentSpeed;
+            }
+            if (keys['arrowdown'] || keys['s']) {
+                dx += Math.sin(cameraYaw) * currentSpeed;
+                dz += Math.cos(cameraYaw) * currentSpeed;
+            }
+            if (keys['arrowleft'] || keys['a']) {
+                dx -= Math.cos(cameraYaw) * currentSpeed;
+                dz += Math.sin(cameraYaw) * currentSpeed;
+            }
+            if (keys['arrowright'] || keys['d']) {
+                dx += Math.cos(cameraYaw) * currentSpeed;
+                dz -= Math.sin(cameraYaw) * currentSpeed;
+            }
+
+            // --- 移動と当たり判定（乗車中か歩行中かで分岐） ---
+            if (!isDriving) {
+                // 歩行中の処理（移動 ＋ 重力）
+                const gravity = -0.015;
+                let velocityY = 0; // 簡易的に毎フレームリセット
+
+                if (dx !== 0) {
+                    player.position.x += dx;
+                    playerBox.setFromObject(player);
+                    if (checkHorizontalCollision(playerBox)) {
+                        player.position.x -= dx; 
+                    }
+                }
+                if (dz !== 0) {
+                    player.position.z += dz;
+                    playerBox.setFromObject(player);
+                    if (checkHorizontalCollision(playerBox)) {
+                        player.position.z -= dz;
+                    }
+                }
+
+                // 地面・建物上の簡易判定
+                player.position.y = playerHeight / 2;
+                for (let i = 0; i < buildings.length; i++) {
+                    const bBox = buildings[i].userData.box;
+                    playerBox.setFromObject(player);
+                    if (playerBox.intersectsBox(bBox)) {
+                        player.position.y = bBox.max.y + (playerHeight / 2);
+                    }
+                }
+
+                if (player.position.y < -10) {
+                    player.position.set(0, playerHeight / 2, 0);
+                }
+
+            } else {
+                // 乗車中の処理（車での移動）
+                if (dx !== 0) {
+                    carGroup.position.x += dx;
+                    carBox.setFromObject(carGroup);
+                    if (checkHorizontalCollision(carBox)) {
+                        carGroup.position.x -= dx; 
+                    }
+                }
+                if (dz !== 0) {
+                    carGroup.position.z += dz;
+                    carBox.setFromObject(carGroup);
+                    if (checkHorizontalCollision(carBox)) {
+                        carGroup.position.z -= dz;
+                    }
+                }
+                carGroup.position.y = 0;
+            }
+
+            // --- 基準となるターゲット位置（車またはプレイヤー）の取得 ---
+            const targetPos = isDriving ? carGroup.position : player.position;
+
+            // --- カメラの位置更新 ---
+            const camX = targetPos.x + cameraRadius * Math.cos(cameraPitch) * Math.sin(cameraYaw);
+            const camY = targetPos.y + cameraRadius * Math.sin(cameraPitch);
+            const camZ = targetPos.z + cameraRadius * Math.cos(cameraPitch) * Math.cos(cameraYaw);
+            
+            camera.position.set(camX, camY, camZ);
+
+            camera.up.set(
+                -Math.sin(cameraPitch) * Math.sin(cameraYaw),
+                Math.cos(cameraPitch),
+                -Math.sin(cameraPitch) * Math.cos(cameraYaw)
+            );
+
+            camera.lookAt(targetPos);
+
+            renderer.render(scene, camera);
+        }
+        animate();
+
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+    </script>
+</body>
+</html>
+```[cite: 1]
